@@ -40,11 +40,11 @@ logged-in tab (cad.onshape.com)
 - `src/shim.ts` — `resolveTabId()` (env or first `cad.onshape.com` tab), `evaluate()`, `v14()`
 - `src/rateLimiter.ts` — one action in flight; failures do not wedge the queue
 - `src/tools/*.ts` — one module per category; `buildTools()` in the registry merges them
-- `src/registry.ts` — `buildTools()` = all real tools, 0 stubs
+- `src/registry.ts` — `buildTools()` = all real tools
 
 ## Status
 
-**61 tools registered — 0 stubs — `tsc --noEmit` clean.**
+**61 tools registered — `tsc --noEmit` clean.**
 
 | Category | Tools | Count |
 |----------|-------|-------|
