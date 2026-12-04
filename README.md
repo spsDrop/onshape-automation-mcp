@@ -2,9 +2,9 @@
 
 Browser-based Onshape MCP automator: exposes [Model Context Protocol](https://modelcontextprotocol.io/) tools that act on your own logged-in Onshape session — no public-API quota, no keys.
 
-Every tool call is a same-origin `fetch()` to Onshape's internal v14 app API, executed inside the user's own logged-in Chrome tab via Chrome DevTools Protocol (CDP). The MCP never reads cookies, never logs in, never touches the public v9/v8 API.
+Every tool in this project drives the Onshape web app **through the logged-in Chrome tab** via Chrome DevTools Protocol (CDP): keystrokes, clicks, DOM reads, and `Runtime.evaluate`. **CDP is the primary mechanism.** Only a handful of tools use Onshape's internal v14 app API directly — and those are all listed in the [Architecture](#architecture) section below. The MCP never reads cookies, never logs in, never touches the public v9/v8 API.
 
-> **Not an API wrapper.** This is a single-user, single-tab automator that drives your own account through your own browser. It is not a scraping tool and does not extract or replay public-document data — it never collects anything beyond the user's own session.
+> **Not an API wrapper.** This is a single-user, single-tab automator that drives your own account through your own browser — not a scraping tool, not a public-document extractor.
 
 ## What it does
 
@@ -31,16 +31,26 @@ MCP server (server.ts / http-server.ts)
 rateLimiter.ts — single-action-at-a-time queue (read: 1500ms, write: 3000ms spacing)
   │
   ▼
-shim.ts — CDP Runtime.evaluate in the logged-in tab → same-origin v14 fetch()
+shim.ts — CDP (Bun WebSocket) → Runtime.evaluate in the logged-in tab
   │
   ▼
 logged-in tab (cad.onshape.com)
 ```
 
-- `src/shim.ts` — `resolveTabId()` (env or first `cad.onshape.com` tab), `evaluate()`, `v14()`
-- `src/rateLimiter.ts` — one action in flight; failures do not wedge the queue
-- `src/tools/*.ts` — one module per category; `buildTools()` in the registry merges them
-- `src/registry.ts` — `buildTools()` = all real tools
+**Every tool runs through `shim.ts` as a CDP `Runtime.evaluate`** — clicking the Feature toolbar, reading the DOM, dispatching keyboard shortcuts, simulating drags. Most tools never touch v14 at all:
+
+| Tier | Mechanism | Tools |
+|------|-----------|-------|
+| **Most tools (46)** | Pure CDP/DOM — Runtime.evaluate + key/mouse events | Everything except the discovery/creation tools and the shortcut-resolution fallback tools below |
+| **7 direct v14 calls** | Same-origin `fetch()` to `/api/v14/*` inside the tab | `list_documents`, `get_document`, `list_workspaces`, `find_part_studios`, `get_unit_info`, `create_document`, `create_part_studio` |
+| **8 shortcut-resolution fallbacks** | CDP-first; `fetch()` to `/api/v14/keyboardshortcuts/users/<id>` **only if** the live DOM can't locate the control | `create_sketch_line`, `create_sketch_arc`, `create_sketch_dimension`, `create_sketch_constraint`, `create_loft`, `create_sweep`, `create_enclose`, `create_rib` |
+
+(`create_sketch_circle` hardcodes `KeyC` after a one-time verification against the v14 shortcut table — it does not call v14 at call time. `eval_featurescript` is `not_supported` by design — no FeatureScript engine is reachable from the browser.)
+
+- `src/shim.ts` — `resolveTabId()` (env or first `cad.onshape.com` tab), `evaluate()`, and `v14()` (in-page fetch; non-2xx and in-page failures become `OnshapeError('api')`).
+- `src/rateLimiter.ts` — one action in flight; failures do not wedge the queue.
+- `src/tools/*.ts` — one module per category; `buildTools()` in the registry merges them.
+- `src/registry.ts` — `buildTools()` = all real tools, 0 stubs.
 
 ## Status
 
@@ -84,7 +94,7 @@ Heads-up about the CDP tab scan: the default tab lookup matches the first page w
 | Variable | Required | Purpose |
 |---|---|---|
 | `ONSHAPE_AUTOMATION_TAB` | no | Explicit tab id to drive. If unset, the first `cad.onshape.com` tab is used. |
-| `ONSHAPE_USER_ID` | yes for `list_documents` | Your Onshape user id (24-char lowercase, `[a-z0-9]{24}`). Falls back to DOM resolution (`document.title`); fails with a clear error if neither works. |
+| `ONSHAPE_USER_ID` | yes for the 7 direct v14 tools (`list_documents`, `get_document`, `list_workspaces`, `find_part_studios`, `get_unit_info`, `create_document`, `create_part_studio`) and for the 8 shortcut-resolution fallback tools | Your Onshape user id (24-char lowercase, `[a-z0-9]{24}`). Falls back to DOM resolution (`document.title`) for `list_documents`; fails with a clear error if neither works. |
 | `ONSHAPE_MCP_HOST` | no | HTTP bind host (default `127.0.0.1`). |
 | `ONSHAPE_MCP_PORT` | no | HTTP bind port (default `8471`). |
 | `ONSHAPE_MCP_TOKEN` | no | If set, require `Authorization: Bearer <token>` on non-GET requests. |
@@ -107,7 +117,7 @@ Onshape's [Terms of Use](https://onshape.com/en/legal/gov-terms-of-use) prohibit
 
 This tool is designed around that scope: one logged-in user, one session, own model only. It never scrapes, never extracts data from public documents, never collects anything beyond what the user's own session already exposes. Do not use it to traverse other users' data or public documents.
 
-Undocumented v14 app internals **can break** between Onshape app releases. Do not rely on it for production-critical data extraction.
+Undocumented v14 app internals **can break** between Onshape app releases — this applies to the handful of direct v14 calls (and the keyboardshortcuts fallback), not to the CDP-driven tools. Do not rely on v14 for production-critical data extraction.
 
 ## License
 
