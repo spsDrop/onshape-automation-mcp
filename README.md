@@ -89,7 +89,7 @@ Heads-up about the CDP tab scan: the default tab lookup matches the first page w
 | `ONSHAPE_MCP_PORT` | no | HTTP bind port (default `8471`). |
 | `ONSHAPE_MCP_TOKEN` | no | If set, require `Authorization: Bearer <token>` on non-GET requests. |
 
-## Honest limitations
+## Limitations & Warnings
 
 **This is not a drop-in, production-ready replacement for the public API.** Each tool drives a live application via DOM/CDP keystrokes and clicks, so:
 
