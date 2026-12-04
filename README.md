@@ -1,0 +1,114 @@
+# onshape-automation-mcp
+
+Browser-based Onshape MCP automator: exposes [Model Context Protocol](https://modelcontextprotocol.io/) tools that act on your own logged-in Onshape session — no public-API quota, no keys.
+
+Every tool call is a same-origin `fetch()` to Onshape's internal v14 app API, executed inside the user's own logged-in Chrome tab via Chrome DevTools Protocol (CDP). The MCP never reads cookies, never logs in, never touches the public v9/v8 API.
+
+> **Not an API wrapper.** This is a single-user, single-tab automator that drives your own account through your own browser. It is not a scraping tool and does not extract or replay public-document data — it never collects anything beyond the user's own session.
+
+## What it does
+
+Any MCP-compatible client (Hermes, Claude Desktop, MCP Inspector, etc.) can:
+
+- **Discover** documents, workspaces, part studios, unit/precision settings
+- **Create** new documents and part studios (account-level scope is intentionally limited to creation — deletions stay in Onshape and are done manually)
+- **Sketch** — rectangles, circles, lines, arcs, dimensions, constraints, on the top plane (viewport-pixel coords via `take_screenshot`)
+- **Build parts** — extrude, thicken, revolve, linearly/circularly pattern, boolean, fillet, chamfer, shell, hole, mirror, move face, plane, loft, sweep, enclose, rib, wrap, split, draft, body draft, cap, face blend, replace face, modify fillet, transform
+- **Sheet metal** — base feature, flange, face flange, fold, thickness change (reform is honestly `not_supported`)
+- **Variables** — read, set, create variable studios
+- **Analyze** — features, parts, body details, bounding box, eval_featurescript (honest `not_supported` — no FeatureScript engine in the browser)
+- **Screenshot** the live viewport via CDP
+
+## Architecture
+
+```
+agent (MCP client)
+  │  stdio or HTTP POST /mcp
+  ▼
+MCP server (server.ts / http-server.ts)
+  │  registry.ts — tool definitions + executeTool
+  ▼
+rateLimiter.ts — single-action-at-a-time queue (read: 1500ms, write: 3000ms spacing)
+  │
+  ▼
+shim.ts — CDP Runtime.evaluate in the logged-in tab → same-origin v14 fetch()
+  │
+  ▼
+logged-in tab (cad.onshape.com)
+```
+
+- `src/shim.ts` — `resolveTabId()` (env or first `cad.onshape.com` tab), `evaluate()`, `v14()`
+- `src/rateLimiter.ts` — one action in flight; failures do not wedge the queue
+- `src/tools/*.ts` — one module per category; `buildTools()` in the registry merges them
+- `src/registry.ts` — `buildTools()` = all real tools, 0 stubs
+
+## Status
+
+**61 tools registered — 0 stubs — `tsc --noEmit` clean.**
+
+| Category | Tools | Count |
+|----------|-------|-------|
+| **Discovery** | `list_documents`, `get_document`, `list_workspaces`, `find_part_studios`, `get_unit_info`, `take_screenshot` | 6 |
+| **Creation** | `create_document`, `create_part_studio` | 2 |
+| **Sketch** | `create_sketch_rectangle`, `create_sketch_circle`, `create_sketch_line`, `create_sketch_arc`, `create_sketch_dimension`, `create_sketch_constraint`, `create_sketch_delete_entity`, `create_sketch_mirror`, `create_sketch_linear_pattern`, `create_sketch_circular_pattern`, `create_sketch_chamfer`, `create_sketch_fillet`, `delete_feature` | 13 |
+| **Features** | `create_extrude`, `create_thicken`, `create_linear_pattern`, `create_circular_pattern`, `create_revolve` | 5 |
+| **Body** | `create_fillet`, `create_chamfer`, `create_shell`, `create_hole`, `create_boolean`, `create_mirror`, `create_move_face`, `create_plane`, `create_loft`, `create_sweep`, `create_enclose`, `create_rib`, `create_wrap`, `create_split`, `create_draft`, `create_body_draft`, `create_cap`, `create_face_blend`, `create_replace_face`, `create_modify_fillet`, `create_transform` | 21 |
+| **Sheet metal** | `create_sheet_metal_base_feature`, `create_sheet_metal_flange`, `create_sheet_metal_face_flange`, `create_sheet_metal_fold`, `create_sheet_metal_thickness_change`, `create_sheet_metal_reform` (honest `not_supported`) | 6 |
+| **Analysis** | `get_features`, `get_parts`, `get_body_details`, `get_bounding_box`, `eval_featurescript` (honest `not_supported`) | 5 |
+| **Variables** | `get_variables`, `set_variable`, `create_variable_studio` | 3 |
+
+## Quick start
+
+### 1. Install
+
+```bash
+bun install
+```
+
+### 2. Start the server
+
+```bash
+bun run start        # stdio MCP server
+bun run start:http   # HTTP on :8471 (POST /mcp, GET /health)
+bun run typecheck
+```
+
+### 3. Drive a logged-in tab
+
+Start any Chromium with remote debugging (e.g. `--remote-debugging-port=9222`), open `cad.onshape.com`, sign in manually. The automator never logs in — you own the session.
+
+Heads-up about the CDP tab scan: the default tab lookup matches the first page whose URL contains `cad.onshape.com`. If you have several, set `ONSHAPE_AUTOMATION_TAB` explicitly (from `http://127.0.0.1:9222/json/list`).
+
+## Environment variables
+
+| Variable | Required | Purpose |
+|---|---|---|
+| `ONSHAPE_AUTOMATION_TAB` | no | Explicit tab id to drive. If unset, the first `cad.onshape.com` tab is used. |
+| `ONSHAPE_USER_ID` | yes for `list_documents` | Your Onshape user id (24-char lowercase, `[a-z0-9]{24}`). Falls back to DOM resolution (`document.title`); fails with a clear error if neither works. |
+| `ONSHAPE_MCP_HOST` | no | HTTP bind host (default `127.0.0.1`). |
+| `ONSHAPE_MCP_PORT` | no | HTTP bind port (default `8471`). |
+| `ONSHAPE_MCP_TOKEN` | no | If set, require `Authorization: Bearer <token>` on non-GET requests. |
+
+## Honest limitations
+
+**This is not a drop-in, production-ready replacement for the public API.** Each tool drives a live application via DOM/CDP keystrokes and clicks, so:
+
+- **UI-driven flows can break.** Tools rely on live-DOM control discovery and never hardcode selectors. If Onshape renames a control, a tool fails honestly with `not_supported` rather than silently misbehaving — that is the intended behavior.
+- **Coordinates are viewport-relative.** Sketch tools take viewport pixel coordinates (`take_screenshot` first to inspect). Tools are best-effort and unverified live.
+- **Unverifiable steps raise honest errors.** Any step that can't be verified — locating a control, committing a feature, detecting a new feature in the tree — throws `not_supported` with a reason instead of claiming success.
+- **Shallow DOM surface.** Tools read whatever the app exposes in the DOM (the feature tree, the Parts list, document structure). 3D geometry detection (bounding box, body details) is best-effort and may be incomplete; `get_bounding_box` / `get_body_details` are DOM-only and honestly labeled as such.
+- **`eval_featurescript` and `create_sheet_metal_reform`** are `not_supported` by design (no FeatureScript engine in the browser; reform flow is not drivable reliably via CDP).
+- **Account-level operations are out of scope.** New document/part studio creation is supported; deletions/replacement/removal stay in Onshape and are done manually.
+- **No test suite.** This release ships with `tsc --noEmit` clean but no automated tests of the tools themselves. Verify against your own sandbox document.
+
+## Terms of use
+
+Onshape's [Terms of Use](https://onshape.com/en/legal/gov-terms-of-use) prohibit *any* robot, spider, scraper, or other automated means to access the Service for **data mining or extraction** — and separately prohibit scraping public documents. Onshape's own moderator (Jason_S, Feb 2020, in [this discussion](https://forum.onshape.com/discussion/13038/question-about-terms-of-use-and-automated-means-to-access-the-service)) confirmed that **automating your own model is fine**: *"You would be manipulating your model, not trying to uncover trade secrets/exploit Onshape. Full speed ahead on the automation of your model."*
+
+This tool is designed around that scope: one logged-in user, one session, own model only. It never scrapes, never extracts data from public documents, never collects anything beyond what the user's own session already exposes. Do not use it to traverse other users' data or public documents.
+
+Undocumented v14 app internals **can break** between Onshape app releases. Do not rely on it for production-critical data extraction.
+
+## License
+
+MIT. Copyright (c) 2026 Jesse Foltz.
